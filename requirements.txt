@@ -1,0 +1,17 @@
+PyMuPDF
+python-docx
+ebooklib
+beautifulsoup4
+lxml
+striprtf
+Pillow
+numpy
+scipy
+soundfile
+symspellpy
+edge-tts
+kokoro>=0.9.4
+faster-whisper
+easyocr
+pytesseract
+ipywidgets>=8,<9
