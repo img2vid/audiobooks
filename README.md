@@ -12,7 +12,7 @@ Turn text, documents, ebooks and scanned images into narrated, word-synced audio
 
 The default workflow runs directly inside the notebook, not through an external web server. No Gradio link, tunnel, subscription or password is required for the native interface. Google's free runtime has variable resource and GPU limits; long books may require several sessions. See the [official Colab FAQ](https://research.google.com/colaboratory/faq.html).
 
-OCR and speech recognition use local models after download; dictionary correction is rule-based. Review all corrections. Kokoro is offline after its model is cached; Edge TTS requires internet. Audio-based timestamps are approximate where the recognizer cannot match words.
+OCR and speech recognition use local models after download; dictionary correction is rule-based. Review all corrections. Narration and alignment run on the Colab machine after model downloads. Audio-based timestamps are approximate where the recognizer cannot match words.
 
 ## Input formats
 
@@ -24,8 +24,10 @@ OCR and speech recognition use local models after download; dictionary correctio
 
 Cell 2 uses an unrestricted upload picker and identifies several common formats by content. Arbitrary executable, encrypted/DRM-protected, audio/video and proprietary binary formats cannot necessarily be converted to book text. Convert unsupported files to TXT or PDF first. Review imported text before narration.
 
-## Python 3.13 compatibility
+## Local-only speech and alignment
 
-The default `auto` engine in Cell 5 prefers Kokoro ONNX 0.6.1, whose published package supports Python 3.13. The model and voice data are downloaded once per model cache; inference is local on CPU. If the neural engine cannot initialize, auto mode chooses another installed local engine or eSpeak NG. eSpeak sounds more robotic. PyTorch Kokoro is optional: enable **install_pytorch_kokoro** in Cell 1 if desired. GPU OCR and Whisper alignment remain available, with CPU fallback. When local speech recognition cannot run, word timing is approximate. Edge TTS is online and must be selected explicitly.
+Cell 5 offers **auto**, **kokoro_onnx**, and **espeak**. All speech synthesis runs on the allocated Google Colab virtual machine, not a remote inference API. The Kokoro ONNX model and voices are fetched as static files from GitHub releases. The optional open-source Whisper alignment engine uses its official static model download server, not Hugging Face. Neither model download sends your book text or audio. Whisper runs on the Colab GPU when available; Kokoro ONNX and eSpeak run on CPU.
+
+There is no Edge TTS, hosted Hugging Face inference, Hugging Face model download, or PyTorch Kokoro in the application workflow. If neural synthesis cannot initialize, auto selects local eSpeak NG (more robotic). If alignment cannot initialize, approximate timing is used. Internet is needed initially for software and model downloads, not for speech synthesis.
 
 Only use books and images you have permission to publish. Download your results before disconnecting the runtime.
