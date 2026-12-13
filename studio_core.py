@@ -1,8 +1,7 @@
 """Audiobook Studio: native-notebook processing, no web server."""
 from pathlib import Path
 from functools import lru_cache
-from concurrent.futures import ThreadPoolExecutor
-import asyncio, difflib, hashlib, json, re, subprocess, unicodedata
+import difflib, hashlib, json, re, subprocess, unicodedata
 from collections import Counter
 import numpy as np
 import soundfile as sf
@@ -29,7 +28,6 @@ VOICES = {
     "j": "jf_alpha jf_gongitsune jf_nebula jf_tebukuro jm_kumo",
     "z": "zf_xiaobei zf_xiaoni zf_xiaoxiao zf_xiaoyi zm_yunjian zm_yunxi zm_yunxia zm_yunyang"
 }
-EDGE_DEFAULT = {"en":"en-US-AriaNeural","hi":"hi-IN-SwaraNeural","es":"es-ES-ElviraNeural","fr":"fr-FR-DeniseNeural","it":"it-IT-ElsaNeural","pt":"pt-BR-FranciscaNeural","ja":"ja-JP-NanamiNeural","zh":"zh-CN-XiaoxiaoNeural","de":"de-DE-KatjaNeural","ru":"ru-RU-SvetlanaNeural","ar":"ar-SA-HamedNeural"}
 RATE = 24000
 
 def gpu():
@@ -38,11 +36,6 @@ def gpu():
 
 def run(*cmd, **kw):
     return subprocess.run([str(x) for x in cmd], check=True, **kw)
-
-def async_call(coro):
-    # IPython already owns an event loop; isolate async network calls.
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
 
 @lru_cache(maxsize=2)
 def reader(language):
@@ -322,11 +315,6 @@ def engine_available(engine, language):
     if engine=="kokoro_onnx":
         if language not in ONNX_LANG: return False
         module, attribute = "kokoro_onnx", "Kokoro"
-    elif engine=="kokoro":
-        if not LANG[language][1]: return False
-        module, attribute = "kokoro", "KPipeline"
-    elif engine=="edge":
-        module, attribute = "edge_tts", "Communicate"
     else: return False
     try:
         getattr(importlib.import_module(module),attribute)
@@ -336,7 +324,7 @@ def engine_available(engine, language):
         return False
 
 def select_offline_engine(language):
-    for engine in ("kokoro_onnx","kokoro","espeak"):
+    for engine in ("kokoro_onnx","espeak"):
         if engine_available(engine,language):
             return engine
     raise RuntimeError("No offline speech engine available. Run Cell 1 again.")
@@ -388,19 +376,14 @@ def local_word_timings(audio,language,model):
         return []
 
 def voices(engine,language):
-    if engine in ("kokoro","kokoro_onnx"):
-        if engine=="kokoro_onnx" and language not in ONNX_LANG: return []
+    if engine=="kokoro_onnx":
+        if language not in ONNX_LANG: return []
         code=LANG[language][1]
         return (VOICES.get(code,"")+" "+(VOICES["b"] if code=="a" else "")).split()
     if engine=="espeak":
         code=ESPEAK_LANG.get(language)
         return [code,code+"+m1",code+"+m3",code+"+f1",code+"+f3"] if code else []
-    if engine!="edge": raise ValueError("Unknown speech engine: "+engine)
-    import edge_tts
-    try:
-        return [v["ShortName"] for v in async_call(edge_tts.list_voices()) if v["ShortName"].startswith(language+"-")]
-    except Exception:
-        return [EDGE_DEFAULT[language]]
+    raise ValueError("Unsupported local speech engine: "+engine)
 
 def chunks(text,size=420):
     # Preserve the exact non-whitespace token sequence.
@@ -423,43 +406,56 @@ def source_words(text,language):
 def norm(w):
     return re.sub(r"[^\w]","",w.casefold())
 
-@lru_cache(maxsize=2)
-def pipeline(code):
-    from kokoro import KPipeline
-    return KPipeline(lang_code=code,device="cuda" if gpu() else "cpu")
+# OpenAI's open-source Whisper runs on the Colab machine. Model files
+# are downloaded from its official static model CDN during preparation,
+# not from Hugging Face and not through a hosted transcription service.
+def prepare_alignment(size):
+    if size=="approximate": return False
+    try:
+        import whisper as local_whisper
+        import os
+        cache=Path(os.environ.get("AUDIOBOOK_MODEL_CACHE",str(Path.home()/".cache"/"audiobook-studio")))/"whisper"
+        cache.mkdir(parents=True,exist_ok=True)
+        # Official loader validates the downloaded weights' SHA-256.
+        model=local_whisper.load_model(size,device="cpu",download_root=str(cache))
+        del model
+        return True
+    except Exception as exc:
+        print("Local alignment model unavailable; approximate timing will be used:",exc,flush=True)
+        return False
 
 @lru_cache(maxsize=2)
 def whisper(size,device):
-    from faster_whisper import WhisperModel
-    return WhisperModel(size,device=device,compute_type="float16" if device=="cuda" else "int8")
+    import whisper as local_whisper
+    import os
+    cache=Path(os.environ.get("AUDIOBOOK_MODEL_CACHE",str(Path.home()/".cache"/"audiobook-studio")))/"whisper"
+    path=cache/(size+".pt")
+    if not path.is_file():
+        raise RuntimeError("Prepare the local alignment model in Cell 5 first.")
+    # Named loading retains the alignment-head metadata. A valid cached
+    # model is read locally; the checksum is checked at load time.
+    import hashlib
+    expected=local_whisper._MODELS[size].split("/")[-2]
+    with path.open("rb") as stream:
+        actual=hashlib.file_digest(stream,"sha256").hexdigest()
+    if actual!=expected:
+        raise RuntimeError("Cached alignment model checksum mismatch; rerun Cell 5.")
+    return local_whisper.load_model(size,device=device,download_root=str(cache))
 
 def recognize(audio,language,size):
     from scipy.signal import resample_poly
+    if size=="approximate": return []
     audio=resample_poly(audio,2,3).astype(np.float32)
     device="cuda" if gpu() else "cpu"
+    def transcribe(device):
+        result=whisper(size,device).transcribe(audio,language=language,word_timestamps=True,condition_on_previous_text=False,fp16=device=="cuda",verbose=None)
+        return [(w["word"].strip(),float(w["start"]),float(w["end"])) for seg in result["segments"] for w in seg.get("words",[]) if w["word"].strip()]
     try:
-        segs,_=whisper(size,device).transcribe(audio,language=language,word_timestamps=True,condition_on_previous_text=False)
-        return [(w.word.strip(),float(w.start),float(w.end)) for seg in segs for w in (seg.words or []) if w.word.strip()]
+        return transcribe(device)
     except Exception:
         if device=="cpu": raise
-        print("CUDA alignment unavailable; retrying on CPU")
-        segs,_=whisper(size,"cpu").transcribe(audio,language=language,word_timestamps=True,condition_on_previous_text=False)
-        return [(w.word.strip(),float(w.start),float(w.end)) for seg in segs for w in (seg.words or []) if w.word.strip()]
-
-async def edge_audio(text,voice,speed):
-    import edge_tts, inspect
-    kw={}
-    if "boundary" in inspect.signature(edge_tts.Communicate.__init__).parameters: kw["boundary"]="WordBoundary"
-    com=edge_tts.Communicate(text,voice=voice,rate=f"{round((speed-1)*100):+d}%",**kw)
-    data=bytearray(); spoken=[]
-    async for c in com.stream():
-        if c["type"]=="audio": data.extend(c["data"])
-        elif c["type"]=="WordBoundary":
-            start=c["offset"]/1e7
-            spoken.append((c["text"],start,start+c["duration"]/1e7))
-    if not data: raise RuntimeError("No Edge audio received")
-    raw=run("ffmpeg","-v","error","-f","mp3","-i","pipe:0","-ar",RATE,"-ac",1,"-f","f32le","pipe:1",input=bytes(data),capture_output=True).stdout
-    return np.frombuffer(raw,dtype=np.float32).copy(),spoken
+        print("CUDA alignment unavailable; retrying on CPU",flush=True)
+        return transcribe("cpu")
 
 def align(source,spoken,duration):
     # Use matching recognized words as anchors, interpolate only between anchors.
@@ -476,23 +472,13 @@ def align(source,spoken,duration):
     return [{"w":word,"start":float(times[i]),"end":float(times[i+1])} for i,word in enumerate(source)]
 
 def narrate(text,language,engine,voice,speed,wav,timings,model="small"):
+    if engine not in {"kokoro_onnx","espeak"}: raise ValueError("Only local narration engines are permitted.")
     wav=Path(wav); timings=Path(timings); wav.parent.mkdir(parents=True,exist_ok=True)
     tmp=wav.with_suffix(".partial.wav"); all_words=[]; offset=0.0
     if speed<0.5 or speed>2: raise ValueError("Speed must be 0.5–2.0")
     with sf.SoundFile(tmp,"w",samplerate=RATE,channels=1,subtype="PCM_16") as f:
         for i,chunk in enumerate(chunks(text),1):
-            if engine=="kokoro":
-                code=voice[0]
-                if voice not in voices(engine,language): raise ValueError("Invalid Kokoro voice for language")
-                segments=[]
-                for result in pipeline(code)(chunk,voice=voice,speed=speed):
-                    if result.audio is None: continue
-                    audio=result.audio.detach().cpu().numpy() if hasattr(result.audio,"detach") else np.asarray(result.audio)
-                    segments.append(np.asarray(audio,dtype=np.float32).reshape(-1))
-                if not segments: raise RuntimeError("Kokoro generated no audio")
-                audio=np.concatenate(segments)
-                spoken=local_word_timings(audio,language,model)
-            elif engine=="kokoro_onnx":
+            if engine=="kokoro_onnx":
                 if voice not in voices(engine,language): raise ValueError("Invalid Kokoro ONNX voice for language")
                 lang="en-gb" if voice.startswith("b") else ONNX_LANG[language]
                 samples,rate=onnx_pipeline().create(chunk,voice=voice,speed=speed,lang=lang)
@@ -502,9 +488,6 @@ def narrate(text,language,engine,voice,speed,wav,timings,model="small"):
                 if voice not in voices(engine,language): raise ValueError("Invalid eSpeak voice for language")
                 audio=espeak_audio(chunk,voice,speed)
                 spoken=local_word_timings(audio,language,model)
-            elif engine=="edge":
-                audio,spoken=async_call(edge_audio(chunk,voice,speed))
-                if not spoken: spoken=local_word_timings(audio,language,model)
             else: raise ValueError("Unknown narration engine")
             if len(audio)==0 or not np.isfinite(audio).all(): raise RuntimeError("Empty or invalid audio")
             dur=len(audio)/RATE
