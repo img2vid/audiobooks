@@ -1,0 +1,31 @@
+name: Validate Audiobook Studio
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Check Python and notebook code
+        run: |
+          python -m py_compile studio_core.py
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path('audiobook_studio_colab.ipynb')
+          nb = json.loads(p.read_text())
+          assert nb['nbformat'] == 4
+          cells = [c for c in nb['cells'] if c['cell_type'] == 'code']
+          assert len(cells) == 8
+          for n, c in enumerate(cells, 1):
+              compile(''.join(c['source']), f'cell-{n}', 'exec')
+          assert 'https://colab.research.google.com/github/img2vid/audiobooks/blob/main/audiobook_studio_colab.ipynb' in Path('README.md').read_text()
+          print('Python source and eight notebook cells compile; launch link matches.')
+          PY
