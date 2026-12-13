@@ -22,7 +22,7 @@ OCR and speech recognition use local models after download; dictionary correctio
 - Images: PNG, JPEG, TIFF (including multiple pages), BMP, GIF, WEBP and other Pillow-readable images; local OCR.
 - Additional legacy formats: enable **install_extended_converters** in Cell 1 to attempt installation of LibreOffice and Calibre. These support additional formats such as DOC, PPT, XLS, MOBI, AZW3, and other DRM-free ebooks, subject to the converter's actual capabilities. Large converter installations may take additional time.
 
-Cell 2 uses an unrestricted upload picker and identifies several common formats by content. Arbitrary executable, encrypted/DRM-protected, audio/video and proprietary binary formats cannot necessarily be converted to book text. Convert unsupported files to TXT or PDF first. Review imported text before narration.
+Cell 1 opens an unrestricted upload picker after installation by default. Cell 2 automatically imports that book, or offers its own picker if no book was staged. To bypass a broken browser upload widget, upload the document through Colab's Files sidebar, copy its path, and enter it in Cell 2's `manual_file_path`. Disable `upload_book_after_install` in Cell 1 to skip its picker; disable `use_book_uploaded_in_cell_1` in Cell 2 to choose another book. Cell 2 identifies several common formats by content. Arbitrary executable, encrypted/DRM-protected, audio/video and proprietary binary formats cannot necessarily be converted to book text. Convert unsupported files to TXT or PDF first. Review imported text before narration.
 
 ## Local-only speech and alignment
 
