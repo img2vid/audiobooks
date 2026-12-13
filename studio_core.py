@@ -507,6 +507,32 @@ def ass_time(s):
 def esc(s):
     return s.replace("\\","＼").replace("{","｛").replace("}","｝").replace("\n",r"\N")
 
+# Fixed opaque panel in 1280x720 subtitle/video coordinates.
+WORD_PANEL = (64, 216, 1152, 288)
+WORD_PANEL_PADDING = 40
+VIDEO_STYLE_VERSION = "opaque-word-panel-v1"
+
+@lru_cache(maxsize=16)
+def _word_measure_font(font,size):
+    from PIL import ImageFont
+    try:
+        path=run("fc-match","-f","%{file}",font+":style=Bold",capture_output=True,text=True).stdout.strip()
+        return ImageFont.truetype(path,max(1,round(size)))
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return None
+
+def _word_panel_tags(word,font,size):
+    x,y,width,height=WORD_PANEL
+    p=WORD_PANEL_PADDING
+    measure=_word_measure_font(font,size)
+    # Allow extra room for differences between Pillow and libass font fallback.
+    estimated=max(1,len(word)*size)
+    if measure is not None:
+        try: estimated=max(1,measure.getlength(word))
+        except (ValueError,OSError): pass
+    scale=min(100,max(1,int(100*(width-2*p)/(estimated*1.15))))
+    return r"{\fscx"+str(scale)+r"\clip("+f"{x+p},{y+p},{x+width-p},{y+height-p}"+")}"
+
 def subtitles(words,title,out,cover_seconds=3,font="DejaVu Sans",size=92,accent="FFD500"):
     # Font fallback can be chosen by the user in the notebook.
     if not re.fullmatch(r"[0-9A-Fa-f]{6}",accent): raise ValueError("Accent must be a six-digit hex color")
@@ -520,7 +546,7 @@ WrapStyle: 2
 ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Word,{font},{size},&H00FFFFFF,&H00FFFFFF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,5,45,45,45,1
+Style: Word,{font},{size},&H00FFFFFF,&H00FFFFFF,&H00101010,&H00000000,-1,0,0,0,100,100,0,0,1,0,0,5,104,104,40,1
 Style: Title,{font},48,&H00FFFFFF,&H00FFFFFF,&H00101010,&H80000000,-1,0,0,0,100,100,0,0,1,3,2,8,45,45,40,1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -534,10 +560,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         word=w["w"]; k=min(len(word)-1,max(0,len(word)//3))
         if not word: continue
         mark=esc(word[:k])+r"{\c&H"+bgr+r"&}"+esc(word[k])+r"{\c&HFFFFFF&}"+esc(word[k+1:])
-        events.append(f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Word,,0,0,0,,{mark}")
+        events.append(f"Dialogue: 0,{ass_time(start)},{ass_time(end)},Word,,0,0,0,,{_word_panel_tags(word,font,size)}{mark}")
     Path(out).write_text(header+"\n".join(events)+"\n",encoding="utf8")
 
-def render(cover,wav,timing,title,out,cover_seconds=3,font="DejaVu Sans",size=92,accent="FFD500",preset="veryfast"):
+def render(cover,wav,timing,title,out,cover_seconds=3,font="DejaVu Sans",size=92,accent="FFD500",preset="veryfast",box_color="101010"):
+    if not re.fullmatch(r"[0-9A-Fa-f]{6}",box_color): raise ValueError("Box color must be a six-digit hex color")
     from PIL import Image,ImageOps,ImageFilter
     cover=Path(cover); wav=Path(wav); out=Path(out).resolve()
     work=out.parent/(out.stem+"_work"); work.mkdir(parents=True,exist_ok=True)
@@ -549,7 +576,11 @@ def render(cover,wav,timing,title,out,cover_seconds=3,font="DejaVu Sans",size=92
     data=json.loads(Path(timing).read_text(encoding="utf8"))
     subtitles(data["words"],title,work/"words.ass",cover_seconds,font,size,accent)
     tmp=out.with_suffix(".partial.mp4")
-    run("ffmpeg","-y","-v","error","-loop",1,"-framerate",24,"-i","cover.png","-i",wav.resolve(),"-vf","subtitles=words.ass,format=yuv420p","-af",f"adelay={round(cover_seconds*1000)}:all=1","-t",f"{data['duration']+cover_seconds:.3f}","-c:v","libx264","-preset",preset,"-crf",21,"-pix_fmt","yuv420p","-c:a","aac","-b:a","160k","-ar",48000,"-movflags","+faststart",tmp,cwd=work)
+    x,y,width,height=WORD_PANEL
+    # Draw the panel only during narration; the opening cover is unchanged.
+    panel=f"drawbox=x={x}:y={y}:w={width}:h={height}:color=0x{box_color}:t=fill:enable='gte(t,{cover_seconds:.3f})'"
+    video_filter=panel+",subtitles=words.ass,format=yuv420p"
+    run("ffmpeg","-y","-v","error","-loop",1,"-framerate",24,"-i","cover.png","-i",wav.resolve(),"-vf",video_filter,"-af",f"adelay={round(cover_seconds*1000)}:all=1","-t",f"{data['duration']+cover_seconds:.3f}","-c:v","libx264","-preset",preset,"-crf",21,"-pix_fmt","yuv420p","-c:a","aac","-b:a","160k","-ar",48000,"-movflags","+faststart",tmp,cwd=work)
     tmp.replace(out)
     return out
 
