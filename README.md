@@ -26,6 +26,6 @@ Cell 2 uses an unrestricted upload picker and identifies several common formats 
 
 ## Python 3.13 compatibility
 
-The installer first installs core dependencies, then attempts Kokoro separately. Python 3.10–3.12 uses the published Kokoro 0.9.4 release; Python 3.13 uses pinned upstream Kokoro and Misaki revisions whose metadata permits Python 3.13. The upstream source path is not a published PyPI release. If Kokoro is unavailable, book processing remains usable; explicitly choose Edge TTS (online) in cell 5, or select a Python 3.12 Colab runtime version if available and retry. No automatic switch to online speech is made.
+The default `auto` engine in Cell 5 prefers Kokoro ONNX 0.6.1, whose published package supports Python 3.13. The model and voice data are downloaded once per model cache; inference is local on CPU. If the neural engine cannot initialize, auto mode chooses another installed local engine or eSpeak NG. eSpeak sounds more robotic. PyTorch Kokoro is optional: enable **install_pytorch_kokoro** in Cell 1 if desired. GPU OCR and Whisper alignment remain available, with CPU fallback. When local speech recognition cannot run, word timing is approximate. Edge TTS is online and must be selected explicitly.
 
 Only use books and images you have permission to publish. Download your results before disconnecting the runtime.
