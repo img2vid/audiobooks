@@ -150,7 +150,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             length=max(1,measure.getlength(text))
             scale=min(100,max(1,int(100*(w-2*p)/(length*1.18))))
             return pos(x+w//2,y+h//2)+r"{\fs"+str(font_size)+r"\fscx"+str(scale)+r"\clip("+f"{x+p},{y+p},{x+w-p},{y+h-p}"+")}"
-        def tint(text): return r"{\c"+accent[4:]+"}"+core.esc(text)+r"{\c"+normal[4:]+"}"
+        def tint(text): return r"{\c&H"+accent[4:]+"&}"+core.esc(text)+r"{\c&H"+normal[4:]+"&}"
         if mode in ("single word","plain word"):
             for item in words:
                 word=str(item["w"])
@@ -175,7 +175,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         for i in range(steps):
             start=cover+(seconds-cover)*i/steps; end=cover+(seconds-cover)*(i+1)/steps
             right=round(width*(i+1)/steps)
-            event(start,end,"Label",r"{\an7\pos(0,0)\bord0\shad0\c"+accent[4:]+r"\p1}"+f"m 0 {height-8} l {right} {height-8} {right} {height} 0 {height}"+r"{\p0}",1)
+            event(start,end,"Label",r"{\an7\pos(0,0)\bord0\shad0\c&H"+accent[4:]+r"&\p1}"+f"m 0 {height-8} l {right} {height-8} {right} {height} 0 {height}"+r"{\p0}",1)
     Path(path).write_text(header+"\n".join(events)+"\n",encoding="utf8")
     return x,y,w,h
 
