@@ -10,7 +10,7 @@ scipy
 soundfile
 symspellpy
 edge-tts
-kokoro>=0.9.4
+# Kokoro is installed separately by the notebook for Python-version compatibility.
 faster-whisper
 easyocr
 pytesseract
