@@ -12,7 +12,7 @@ import zipfile
 
 import studio_core as core
 
-VERSION = "production-v2"
+VERSION = "production-v2.1"
 RESOLUTIONS = {
     "720p landscape": (1280,720), "1080p landscape": (1920,1080),
     "480p landscape": (854,480), "1080p portrait": (1080,1920),
@@ -140,7 +140,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     if options["show_title"] and cover:
         event(0,cover,"Label",pos(width//2,round(height*.08))+core.esc(title))
     if options["chapter_label"]:
-        event(cover,seconds,"Label",pos(width//2,round(height*.035))+core.esc(title))
+        event(cover,seconds,"Label",pos(width//2,round(height*.025 if options["panel_position"]!="top" else height*.94))+core.esc(title))
     if options["watermark"]:
         event(0,seconds,"Label",pos(width//2,round(height*.96))+core.esc(options["watermark"]))
     if mode!="cover only":
@@ -192,11 +192,13 @@ def render(cover,wav,timing,title,out,options,music=None,preview_seconds=0):
     total=float(d["duration"])+o["cover_seconds"]+o["outro_seconds"]
     if not math.isfinite(total) or total<=0: raise ValueError("Invalid narration duration")
     seconds=min(total,preview_seconds) if preview_seconds>0 else total
-    prepare_background(cover,work/"cover.png",width,height,o["background_mode"],o["background_color"],o["blur"],0)
+    prepare_background(cover,work/"cover.png",width,height,"blurred fit" if o["background_mode"]=="solid" else o["background_mode"],o["background_color"],o["blur"],0)
     x,y,w,h=subtitles(d["words"],title,work/"words.ass",o,width,height,total)
     filters=[]
     start=o["cover_seconds"];end=total-o["outro_seconds"]
     active=f"between(t,{start:.3f},{end:.3f})"
+    if o["background_mode"]=="solid":
+        filters.append(f"drawbox=x=0:y=0:w=iw:h=ih:color=0x{o['background_color']}:t=fill:enable='{active}'")
     if o["dim"]:
         filters.append(f"drawbox=x=0:y=0:w=iw:h=ih:color=black@{o['dim']/100:.3f}:t=fill:enable='{active}'")
     if o["reading_mode"]!="cover only":
