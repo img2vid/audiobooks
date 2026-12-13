@@ -49,72 +49,200 @@ def reader(language):
     import easyocr
     return easyocr.Reader(LANG[language][2], gpu=gpu(), verbose=False)
 
-def extract(path, language="en", force_ocr=False, dpi=300, use_easyocr=True):
+def read_text_file(path, encoding="auto"):
+    import codecs
+    from charset_normalizer import from_bytes
+    data = Path(path).read_bytes()
+    if not data: raise ValueError("The uploaded file is empty.")
+    if encoding.lower() != "auto":
+        text = data.decode(encoding, errors="strict")
+    elif data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        text = data.decode("utf-32")
+    elif data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        text = data.decode("utf-16")
+    else:
+        try:
+            text = data.decode("utf-8-sig")
+            if "\x00" in text: raise UnicodeError("Possible UTF-16 or binary")
+        except UnicodeError:
+            if b"\x00" in data:
+                sample = data[:8192]
+                even = sample[::2].count(0) / max(1,len(sample[::2]))
+                odd = sample[1::2].count(0) / max(1,len(sample[1::2]))
+                if odd > .25 and even < .05: text = data.decode("utf-16-le")
+                elif even > .25 and odd < .05: text = data.decode("utf-16-be")
+                else: raise ValueError("Binary data or an unrecognized text encoding. Select a text encoding explicitly if this is a text file.")
+            else:
+                best = from_bytes(data).best()
+                if best is None or best.chaos > .20:
+                    raise ValueError("Could not detect the text encoding. Choose it explicitly in Cell 2.")
+                text = str(best)
+                print("Detected encoding:", best.encoding, flush=True)
+    if "\x00" in text or sum(ord(c)<32 and c not in "\n\r\t\f" for c in text) > max(2,len(text)*.01):
+        raise ValueError("The file contains binary data, not readable text.")
+    return text
+
+def ocr_image(im, language, use_easyocr):
+    from PIL import ImageOps
+    import pytesseract
+    im = ImageOps.autocontrast(ImageOps.exif_transpose(im).convert("L"))
+    if use_easyocr:
+        try:
+            boxes = reader(language).readtext(np.asarray(im), detail=1, paragraph=False, workers=0)
+            lines = []
+            for box, word, confidence in sorted(boxes, key=lambda b:(min(pt[1] for pt in b[0]),min(pt[0] for pt in b[0]))):
+                top = min(pt[1] for pt in box)
+                left = min(pt[0] for pt in box)
+                height = max(pt[1] for pt in box)-top
+                if not word.strip(): continue
+                match = next((l for l in reversed(lines[-5:]) if abs(l[0]-top) < .55*max(height,l[1],1)),None)
+                if match is None: lines.append([top,height,[(left,word)]])
+                else: match[2].append((left,word))
+            text = "\n".join(" ".join(w for _,w in sorted(l[2])) for l in lines)
+            if text.strip(): return text
+        except Exception as exc:
+            print("EasyOCR fallback:", exc, flush=True)
+    return pytesseract.image_to_string(im,lang=LANG[language][3])
+
+def extract(path, language="en", force_ocr=False, dpi=300, use_easyocr=True, encoding="auto"):
+    import csv, io, shutil, tempfile, zipfile
+    from pathlib import Path
+    from bs4 import BeautifulSoup
+    from PIL import Image, ImageSequence, UnidentifiedImageError
     path = Path(path)
     ext = path.suffix.lower()
+    with path.open("rb") as fp: magic = fp.read(16)
+    # Accept PDFs and common packaged office/ebook files even if renamed.
+    if magic.startswith(b"%PDF-"): ext = ".pdf"
+    elif zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as z:
+            names = set(z.namelist())
+            if "word/document.xml" in names: ext = ".docx"
+            elif "ppt/presentation.xml" in names: ext = ".pptx"
+            elif "xl/workbook.xml" in names: ext = ".xlsx"
+            elif "META-INF/container.xml" in names: ext = ".epub"
+            elif "content.xml" in names and "mimetype" in names:
+                mime = z.read("mimetype")[:200]
+                ext = {b"application/vnd.oasis.opendocument.text":".odt",b"application/vnd.oasis.opendocument.spreadsheet":".ods",b"application/vnd.oasis.opendocument.presentation":".odp"}.get(mime,ext)
     if ext == ".pdf":
-        import fitz, io, pytesseract
-        from PIL import Image, ImageOps
-        pages = []
+        import fitz
+        pages=[]
         with fitz.open(path) as doc:
-            for i, p in enumerate(doc):
+            if doc.needs_pass: raise ValueError("Unlock the password-protected PDF before importing it.")
+            for i,p in enumerate(doc):
                 text = p.get_text(sort=True).strip()
-                if force_ocr or len(text) < 30:
-                    im = ImageOps.autocontrast(Image.open(io.BytesIO(p.get_pixmap(dpi=dpi).tobytes("png"))).convert("L"))
-                    try:
-                        if not use_easyocr:
-                            raise RuntimeError("CPU OCR selected")
-                        boxes = reader(language).readtext(np.asarray(im), detail=1, paragraph=False, workers=0)
-                        lines = []
-                        for box, word, confidence in sorted(boxes, key=lambda b:(min(pt[1] for pt in b[0]), min(pt[0] for pt in b[0]))):
-                            top = min(pt[1] for pt in box)
-                            left = min(pt[0] for pt in box)
-                            height = max(pt[1] for pt in box)-top
-                            if not word.strip(): continue
-                            match = next((l for l in reversed(lines[-5:]) if abs(l[0]-top) < .55*max(height,l[1],1)), None)
-                            if match is None:
-                                lines.append([top,height,[(left,word)]])
-                            else:
-                                match[2].append((left,word))
-                        text = "\n".join(" ".join(w for _,w in sorted(l[2])) for l in lines)
-                        if not text.strip(): raise RuntimeError("No OCR output")
-                    except Exception as e:
-                        print("Page",i+1,"Tesseract fallback:",e)
-                        text = pytesseract.image_to_string(im, lang=LANG[language][3])
+                if force_ocr or len(text)<30:
+                    with Image.open(io.BytesIO(p.get_pixmap(dpi=dpi).tobytes("png"))) as im:
+                        text=ocr_image(im,language,use_easyocr)
                 pages.append(text)
-                print(f"Page {i+1}/{len(doc)}", flush=True)
-        text = "\n\n".join(pages)
-    elif ext == ".docx":
-        from docx import Document
-        doc = Document(path)
-        text = "\n\n".join(p.text for p in doc.paragraphs)
+                print(f"Page {i+1}/{len(doc)}",flush=True)
+        text="\n\n".join(pages)
+    elif ext in {".docx",".docm",".dotx",".dotm"}:
+        # Read OOXML without executing macros. Preserve paragraph/table order.
+        from defusedxml.ElementTree import fromstring
+        ns="{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+        with zipfile.ZipFile(path) as z:
+            doc=fromstring(z.read("word/document.xml"))
+        paragraphs=[]
+        for p in doc.iter(ns+"p"):
+            line="".join(n.text or "" if n.tag==ns+"t" else "\t" if n.tag==ns+"tab" else "\n" if n.tag in (ns+"br",ns+"cr") else "" for n in p.iter())
+            if line.strip(): paragraphs.append(line)
+        text="\n\n".join(paragraphs)
     elif ext == ".epub":
         from ebooklib import epub
-        from bs4 import BeautifulSoup
-        book = epub.read_epub(str(path),options={"ignore_ncx":True})
-        parts = []
-        for idref, _ in book.spine:
-            item = book.get_item_with_id(idref)
+        book=epub.read_epub(str(path),options={"ignore_ncx":True})
+        parts=[]
+        for idref,_ in book.spine:
+            item=book.get_item_with_id(idref)
             if item is None: continue
-            soup = BeautifulSoup(item.get_content(),"html.parser")
+            soup=BeautifulSoup(item.get_content(),"html.parser")
             for tag in soup(["script","style","head","nav"]): tag.decompose()
             parts.append(soup.get_text("\n",strip=True))
-        text = "\n\n".join(parts)
-    elif ext in {".html",".htm"}:
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup(path.read_bytes(),"html.parser")
+        text="\n\n".join(parts)
+    elif ext in {".html",".htm",".xhtml",".mhtml",".mht"}:
+        if ext in {".mhtml",".mht"}:
+            from email import policy
+            from email.parser import BytesParser
+            message=BytesParser(policy=policy.default).parsebytes(path.read_bytes())
+            body=message.get_body(preferencelist=("html","plain"))
+            if body is None: raise ValueError("No readable MHTML body.")
+            raw=body.get_content()
+        else: raw=path.read_bytes()
+        soup=BeautifulSoup(raw,"html.parser")
         for tag in soup(["script","style","head","nav"]): tag.decompose()
-        text = soup.get_text("\n",strip=True)
-    elif ext == ".rtf":
+        text=soup.get_text("\n",strip=True)
+    elif ext == ".rtf" or magic.startswith(b"{\\rtf"):
         from striprtf.striprtf import rtf_to_text
-        text = rtf_to_text(path.read_text(errors="replace"))
-    elif ext in {".txt",".md"}:
-        text = path.read_text(encoding="utf-8-sig",errors="replace")
+        text=rtf_to_text(path.read_bytes().decode("latin-1"))
+    elif ext in {".odt",".ods",".odp",".ott",".ots",".otp",".fodt",".fods",".fodp"}:
+        from defusedxml.ElementTree import fromstring
+        ns="{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
+        if ext.startswith(".fo"): doc=fromstring(path.read_bytes())
+        else:
+            with zipfile.ZipFile(path) as z: doc=fromstring(z.read("content.xml"))
+        text="\n\n".join("".join(p.itertext()) for p in doc.iter() if p.tag in {ns+"p",ns+"h"})
+    elif ext in {".pptx",".pptm",".ppsx",".ppsm"}:
+        from defusedxml.ElementTree import fromstring
+        ns="{http://schemas.openxmlformats.org/drawingml/2006/main}"
+        with zipfile.ZipFile(path) as z:
+            names=sorted((n for n in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml",n)),key=lambda n:int(re.search(r"(\d+)\.xml$",n).group(1)))
+            text="\n\n".join("\n".join("".join(t.text or "" for t in p.iter(ns+"t")) for p in fromstring(z.read(n)).iter(ns+"p")) for n in names)
+    elif ext in {".xlsx",".xlsm",".xltx",".xltm"}:
+        from openpyxl import load_workbook
+        # File handle also supports OOXML spreadsheets with nonstandard names.
+        with path.open("rb") as fp:
+            book=load_workbook(fp,read_only=True,data_only=True)
+            try:
+                text="\n\n".join(sheet.title+"\n"+"\n".join(" | ".join(str(v) for v in row if v is not None) for row in sheet.iter_rows(values_only=True) if any(v is not None for v in row)) for sheet in book.worksheets)
+            finally: book.close()
+    elif ext in {".csv",".tsv"}:
+        raw=read_text_file(path,encoding)
+        text="\n".join(" | ".join(row) for row in csv.reader(io.StringIO(raw),delimiter="\t" if ext==".tsv" else ","))
+    elif ext in {".xml",".fb2",".opml",".xlf",".xliff"}:
+        from defusedxml.ElementTree import fromstring
+        doc=fromstring(path.read_bytes())
+        if ext==".fb2":
+            parts=[e for e in doc.iter() if e.tag.split("}")[-1]=="body"]
+            paragraphs=[e for body in parts for e in body.iter() if e.tag.split("}")[-1] in ("p","subtitle","v")]
+            text="\n\n".join("".join(e.itertext()) for e in paragraphs)
+        else: text="\n".join(t.strip() for t in doc.itertext() if t.strip())
+    elif ext in {".doc",".dot",".xls",".xlsb",".ppt",".pps",".wps",".wpd",".pages",".numbers",".key"}:
+        if not shutil.which("libreoffice"):
+            raise ValueError("This legacy Office format requires the optional LibreOffice converter. Enable install_extended_converters in Cell 1 and rerun.")
+        with tempfile.TemporaryDirectory() as tmp:
+            # Convert to PDF so text and scanned pages share the same extraction path.
+            result=run("libreoffice","-env:UserInstallation="+(Path(tmp)/"profile").as_uri(),"--headless","--convert-to","pdf","--outdir",tmp,path.resolve(),capture_output=True,text=True,timeout=180)
+            converted=Path(tmp)/(path.stem+".pdf")
+            if not converted.exists(): raise ValueError("LibreOffice could not convert this file: "+result.stdout[-400:])
+            text=extract(converted,language,force_ocr,dpi,use_easyocr,encoding)
+    elif ext in {".mobi",".azw",".azw3",".prc",".lit",".pdb",".lrf",".rb",".tcr",".djvu",".djv",".cbz",".cbr",".chm"}:
+        if not shutil.which("ebook-convert"):
+            raise ValueError("This ebook format requires the optional Calibre converter. Enable install_extended_converters in Cell 1 and rerun.")
+        with tempfile.TemporaryDirectory() as tmp:
+            converted=Path(tmp)/"book.epub"
+            run("ebook-convert",path.resolve(),converted,timeout=300)
+            text=extract(converted,language,force_ocr,dpi,use_easyocr,encoding)
     else:
-        raise ValueError("Unsupported input format: "+ext)
-    text = text.replace("\r\n","\n").replace("\r","\n").replace("\u00ad","").replace("\u00a0"," ")
+        # Detect images by contents, not filename, including multipage TIFF.
+        try: image=Image.open(path)
+        except (UnidentifiedImageError,OSError): image=None
+        if image is not None:
+            with image:
+                pages=[]
+                for i,frame in enumerate(ImageSequence.Iterator(image),1):
+                    pages.append(ocr_image(frame,language,use_easyocr))
+                    print("Image page",i,flush=True)
+                text="\n\n".join(pages)
+        elif ext in {".mp3",".wav",".m4a",".ogg",".opus",".flac",".aac",".wma",".mp4",".mkv",".webm",".mov",".avi",".mpeg",".mpg"}:
+            raise ValueError("Audio and video are not text documents. Transcribe them to TXT first.")
+        elif zipfile.is_zipfile(path) or magic.startswith((b"Rar!",b"7z\xbc\xaf\x27\x1c",b"\x1f\x8b",b"\x7fELF",b"MZ",b"\xd0\xcf\x11\xe0")):
+            raise ValueError("Unsupported binary/container format. Extract the documents or convert the file to PDF or TXT first.")
+        else:
+            # TXT, Markdown, JSON, source files, logs, subtitles and arbitrary extensions.
+            text=read_text_file(path,encoding)
+    text=text.replace("\r\n","\n").replace("\r","\n").replace("\u00ad","").replace("\u00a0"," ")
     for a,b in zip("ﬀﬁﬂﬃﬄ",("ff","fi","fl","ffi","ffl")): text=text.replace(a,b)
-    if not text.strip(): raise ValueError("No text extracted")
+    if not text.strip(): raise ValueError("No readable text extracted. Check the file, OCR language or encoding.")
     return text.strip()
 
 def correct(text,language="en",protected="",dictionary=True):
