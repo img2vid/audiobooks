@@ -9,9 +9,7 @@ numpy
 scipy
 soundfile
 symspellpy
-edge-tts
-# Kokoro is installed separately by the notebook for Python-version compatibility.
-faster-whisper
+# Kokoro ONNX and local Whisper are optional, installed in Cell 1.
 easyocr
 pytesseract
 ipywidgets>=8,<9
