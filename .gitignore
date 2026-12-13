@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+.venv/
+.ipynb_checkpoints/
+audiobook_projects/
+audiobook_studio_project/
+*.wav
+*.mp4
+*.partial.*
