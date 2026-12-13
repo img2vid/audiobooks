@@ -311,10 +311,91 @@ def split_chapters(text,auto=False,manual="",custom_regex="",every=0):
     if not chapters: raise ValueError("No chapter text")
     return chapters
 
+# Kokoro ONNX avoids the PyTorch Kokoro package's Python-version restrictions.
+ONNX_LANG = {"en":"en-us","es":"es","fr":"fr-fr","it":"it","pt":"pt-br","hi":"hi"}
+ESPEAK_LANG = {"en":"en-us","hi":"hi","es":"es","fr":"fr-fr","it":"it","pt":"pt","ja":"ja","zh":"cmn","de":"de","ru":"ru","ar":"ar"}
+
+def engine_available(engine, language):
+    import importlib, shutil
+    if engine=="espeak":
+        return shutil.which("espeak-ng") is not None and language in ESPEAK_LANG
+    if engine=="kokoro_onnx":
+        if language not in ONNX_LANG: return False
+        module, attribute = "kokoro_onnx", "Kokoro"
+    elif engine=="kokoro":
+        if not LANG[language][1]: return False
+        module, attribute = "kokoro", "KPipeline"
+    elif engine=="edge":
+        module, attribute = "edge_tts", "Communicate"
+    else: return False
+    try:
+        getattr(importlib.import_module(module),attribute)
+        return True
+    except Exception as exc:
+        print(f"{engine} unavailable: {type(exc).__name__}: {exc}",flush=True)
+        return False
+
+def select_offline_engine(language):
+    for engine in ("kokoro_onnx","kokoro","espeak"):
+        if engine_available(engine,language):
+            return engine
+    raise RuntimeError("No offline speech engine available. Run Cell 1 again.")
+
+@lru_cache(maxsize=1)
+def onnx_pipeline():
+    import os, urllib.request, shutil
+    from kokoro_onnx import Kokoro
+    cache=Path(os.environ.get("AUDIOBOOK_MODEL_CACHE",str(Path.home()/".cache"/"audiobook-studio")))/"kokoro-onnx-v1.0"
+    cache.mkdir(parents=True,exist_ok=True)
+    base="https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/"
+    for name in ("kokoro-v1.0.onnx","voices-v1.0.bin"):
+        dest=cache/name
+        if dest.is_file() and dest.stat().st_size>1000000: continue
+        print("Downloading offline speech model:",name,flush=True)
+        tmp=dest.with_suffix(dest.suffix+".partial")
+        try:
+            with urllib.request.urlopen(base+name,timeout=120) as response, tmp.open("wb") as out:
+                shutil.copyfileobj(response,out,1024*1024)
+            if tmp.stat().st_size<1000000: raise RuntimeError("Incomplete speech model download")
+            tmp.replace(dest)
+        finally:
+            tmp.unlink(missing_ok=True)
+    # CPU execution is deliberately reliable on Colab without CUDA ONNX libraries.
+    # OCR and Whisper may still use the GPU.
+    return Kokoro(str(cache/"kokoro-v1.0.onnx"),str(cache/"voices-v1.0.bin"))
+
+def resample_audio(audio, sample_rate):
+    from math import gcd
+    from scipy.signal import resample_poly
+    audio=np.asarray(audio,dtype=np.float32)
+    if sample_rate==RATE: return audio
+    g=gcd(int(sample_rate),RATE)
+    return resample_poly(audio,RATE//g,int(sample_rate)//g).astype(np.float32)
+
+def espeak_audio(text,voice,speed):
+    import io
+    data=run("espeak-ng","-v",voice,"-s",round(175*speed),"--stdout","--stdin",
+             input=text.encode("utf-8"),capture_output=True).stdout
+    audio,rate=sf.read(io.BytesIO(data),dtype="float32")
+    return resample_audio(audio,rate)
+
+def local_word_timings(audio,language,model):
+    try:
+        return recognize(audio,language,model)
+    except Exception as exc:
+        # No external service receives the text. Video still works with approximate timing.
+        print("WARNING: local speech alignment failed; using approximate word timing:",exc,flush=True)
+        return []
+
 def voices(engine,language):
-    if engine=="kokoro":
+    if engine in ("kokoro","kokoro_onnx"):
+        if engine=="kokoro_onnx" and language not in ONNX_LANG: return []
         code=LANG[language][1]
         return (VOICES.get(code,"")+" "+(VOICES["b"] if code=="a" else "")).split()
+    if engine=="espeak":
+        code=ESPEAK_LANG.get(language)
+        return [code,code+"+m1",code+"+m3",code+"+f1",code+"+f3"] if code else []
+    if engine!="edge": raise ValueError("Unknown speech engine: "+engine)
     import edge_tts
     try:
         return [v["ShortName"] for v in async_call(edge_tts.list_voices()) if v["ShortName"].startswith(language+"-")]
@@ -410,10 +491,20 @@ def narrate(text,language,engine,voice,speed,wav,timings,model="small"):
                     segments.append(np.asarray(audio,dtype=np.float32).reshape(-1))
                 if not segments: raise RuntimeError("Kokoro generated no audio")
                 audio=np.concatenate(segments)
-                spoken=recognize(audio,language,model)
+                spoken=local_word_timings(audio,language,model)
+            elif engine=="kokoro_onnx":
+                if voice not in voices(engine,language): raise ValueError("Invalid Kokoro ONNX voice for language")
+                lang="en-gb" if voice.startswith("b") else ONNX_LANG[language]
+                samples,rate=onnx_pipeline().create(chunk,voice=voice,speed=speed,lang=lang)
+                audio=resample_audio(samples,rate)
+                spoken=local_word_timings(audio,language,model)
+            elif engine=="espeak":
+                if voice not in voices(engine,language): raise ValueError("Invalid eSpeak voice for language")
+                audio=espeak_audio(chunk,voice,speed)
+                spoken=local_word_timings(audio,language,model)
             elif engine=="edge":
                 audio,spoken=async_call(edge_audio(chunk,voice,speed))
-                if not spoken: spoken=recognize(audio,language,model)
+                if not spoken: spoken=local_word_timings(audio,language,model)
             else: raise ValueError("Unknown narration engine")
             if len(audio)==0 or not np.isfinite(audio).all(): raise RuntimeError("Empty or invalid audio")
             dur=len(audio)/RATE
