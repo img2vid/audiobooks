@@ -7,7 +7,7 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -15,21 +15,30 @@ jobs:
           python-version: '3.11'
       - name: Check Python and notebook code
         run: |
-          python -m py_compile studio_core.py
+          python -m py_compile studio_core.py studio_pro.py test_studio_pro.py
           python - <<'PY'
           import json
+          import re
           from pathlib import Path
           p = Path('audiobook_studio_colab.ipynb')
           nb = json.loads(p.read_text())
           assert nb['nbformat'] == 4
           cells = [c for c in nb['cells'] if c['cell_type'] == 'code']
-          assert len(cells) == 8
+          assert len(cells) >= 9, f'Expected at least nine production cells, found {len(cells)}'
           for n, c in enumerate(cells, 1):
-              compile(''.join(c['source']), f'cell-{n}', 'exec')
+              source = ''.join(c['source'])
+              assert re.match(rf'# @title {n} · ', source), f'Missing or misnumbered notebook cell {n}'
+              compile(source, f'cell-{n}', 'exec')
           assert 'https://colab.research.google.com/github/img2vid/audiobooks/blob/main/audiobook_studio_colab.ipynb' in Path('README.md').read_text()
-          print('Python source and eight notebook cells compile; launch link matches.')
+          print(f'Python source and all {len(cells)} notebook cells compile; launch link matches.')
           PY
       - name: Install lightweight import-test dependencies
         run: python -m pip install numpy soundfile pillow beautifulsoup4 charset-normalizer defusedxml
+      - name: Install local media test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg fontconfig fonts-dejavu-core
       - name: Test book imports
         run: python -m unittest discover -s tests -v
+      - name: Test advanced production and FFmpeg rendering
+        run: python -m unittest test_studio_pro -v
