@@ -14,4 +14,8 @@ The default workflow runs directly inside the notebook, not through an external 
 
 OCR and speech recognition use local models after download; dictionary correction is rule-based. Review all corrections. Kokoro is offline after its model is cached; Edge TTS requires internet. Audio-based timestamps are approximate where the recognizer cannot match words.
 
+## Python 3.13 compatibility
+
+The installer first installs core dependencies, then attempts Kokoro separately. Python 3.10–3.12 uses the published Kokoro 0.9.4 release; Python 3.13 uses pinned upstream Kokoro and Misaki revisions whose metadata permits Python 3.13. The upstream source path is not a published PyPI release. If Kokoro is unavailable, book processing remains usable; explicitly choose Edge TTS (online) in cell 5, or select a Python 3.12 Colab runtime version if available and retry. No automatic switch to online speech is made.
+
 Only use books and images you have permission to publish. Download your results before disconnecting the runtime.
