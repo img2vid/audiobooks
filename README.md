@@ -30,4 +30,20 @@ Cell 5 offers **auto**, **kokoro_onnx**, and **espeak**. All speech synthesis ru
 
 There is no Edge TTS, hosted Hugging Face inference, Hugging Face model download, or PyTorch Kokoro in the application workflow. If neural synthesis cannot initialize, auto selects local eSpeak NG (more robotic). If alignment cannot initialize, approximate timing is used. Internet is needed initially for software and model downloads, not for speech synthesis.
 
-Only use books and images you have permission to publish. Download your results before disconnecting the runtime.
+
+## Advanced production studio
+
+The original local narration and OCR workflow remains available. Existing WAV files and word timings can be reused; the new render signature automatically rebuilds videos made with the old layout.
+
+- **Cell 7 — Cover artwork:** Upload one cover, apply it to multiple chapters, bulk upload numbered images (for example `chapter_0001.png`), select a file already in Colab, generate chapter title cards with book/author and custom colors, or keep existing artwork. Turn off `only_missing_covers` to replace saved covers.
+- **Cell 8 — Video:** Choose 480p/720p/1080p landscape, 720p/1080p portrait, or 1080p square; 24/25/30/60 FPS; H.264 quality/preset; chapter number, range, or all chapters. Preview up to 60 seconds without overwriting full chapter videos. Render individual chapters or join them.
+- **Reading experience:** Single-word focal-letter highlighting, plain words, short phrases, active-word karaoke phrases, or cover-only mode. Customize the font, size, bold, text/accent/panel colors, opaque panel width/height/position and padding. Extremely long text may be horizontally compressed. Timing remains approximate where the local recognizer cannot match words.
+- **Artwork and branding:** Fit, fill, blurred fit or solid narration background; optional dimming, blur, chapter title, watermark, progress bar and configurable chapter intro/outro.
+- **Audio mastering:** Optional high-pass filter, dynamic level normalization, gain and peak limiting; loop a user-supplied background track with adjustable volume and fades. Audio is processed locally with FFmpeg. No music is downloaded automatically.
+- **Publishing assets:** Per-chapter and selection SRT/WebVTT captions, chapter text, YouTube chapter timestamps and description, JSON render manifest, optional combined MP3/M4A, optional ZIP of production assets (not the MP4).
+- **Quality report:** CSV checks source-versus-timing token equality, invalid timing intervals, peak/RMS levels, clipped samples and approximate longest quiet interval. These are signal/timing diagnostics, not verification of actual spoken words.
+- **Cell 9 — Dashboard:** Inspect which chapter audio, timings, covers and videos exist, and download generated production assets. File presence is not a guarantee of valid or current content.
+
+For a first render, use a single chapter and a 10-second preview. To use saved narration in a running Colab session, update the repository with `git -C /content/audiobooks pull --ff-only` and copy the updated Cell 7/8/9 code from the notebook into that session. Opening a fresh notebook/runtime may require recovering saved project state from Google Drive. Long projects can exceed Colab runtime/storage limits; large ZIP and MP4 downloads may need Drive.
+
+Only use books, music and images you have permission to publish. Download your results before disconnecting the runtime.
